@@ -12,6 +12,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/experimental/logging"
+	"github.com/tetratelabs/wazero/internal/engine/wazevo"
 	"github.com/tetratelabs/wazero/internal/engine/wazevo/testcases"
 	"github.com/tetratelabs/wazero/internal/leb128"
 	"github.com/tetratelabs/wazero/internal/testing/binaryencoding"
@@ -962,17 +963,26 @@ func TestE2E(t *testing.T) {
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			for i := 0; i < 1; i++ {
-				var name string
-				if i == 0 {
-					name = "no cache"
-				} else {
-					name = "with cache"
-				}
-				t.Run(name, func(t *testing.T) {
+			// The ensure-termination modes lower the fuel so that the cold path of
+			// the termination check (the exit into Go) runs on every loop iteration
+			// or every few, which checks that it preserves the loop state.
+			for _, mode := range []struct {
+				name              string
+				ensureTermination bool
+				fuel              int64
+			}{
+				{name: "no cache"},
+				{name: "ensure termination/fuel=1", ensureTermination: true, fuel: 1},
+				{name: "ensure termination/fuel=3", ensureTermination: true, fuel: 3},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					if mode.fuel != 0 {
+						defer wazevo.SetTerminationCheckFuel(mode.fuel)()
+					}
 					cache, err := wazero.NewCompilationCacheWithDir(tmp)
 					require.NoError(t, err)
-					config := wazero.NewRuntimeConfig().WithCompilationCache(cache)
+					config := wazero.NewRuntimeConfig().WithCompilationCache(cache).
+						WithCloseOnContextDone(mode.ensureTermination)
 					if tc.features != 0 {
 						config = config.WithCoreFeatures(tc.features)
 					}

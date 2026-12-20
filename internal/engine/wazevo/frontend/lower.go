@@ -37,6 +37,13 @@ type (
 		blockType *wasm.FunctionType
 		// clonedArgs hold the arguments to Else block.
 		clonedArgs ssa.Values
+		// terminationCheckBlk is, for a loop compiled with ensureTermination, the
+		// cold block that exits into Go once the fuel runs out. Its body is
+		// emitted at the loop's end. See insertTerminationCheck.
+		terminationCheckBlk ssa.BasicBlock
+		// terminationCheckArgs are the loop header's Wasm-level params, which
+		// terminationCheckBlk passes back unchanged when jumping to the header.
+		terminationCheckArgs ssa.Values
 	}
 
 	controlFrameKind byte
@@ -1417,16 +1424,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 		c.switchTo(originalLen, loopHeader)
 
 		if c.ensureTermination {
-			checkModuleExitCodePtr := builder.AllocateInstruction().
-				AsLoad(c.execCtxPtrValue,
-					wazevoapi.ExecutionContextOffsetCheckModuleExitCodeTrampolineAddress.U32(),
-					ssa.TypeI64,
-				).Insert(builder).Return()
-
-			args := c.allocateVarLengthValues(1, c.execCtxPtrValue)
-			builder.AllocateInstruction().
-				AsCallIndirect(checkModuleExitCodePtr, &c.checkModuleExitCodeSig, args).
-				Insert(builder)
+			c.insertTerminationCheck(&state.controlFrames[len(state.controlFrames)-1])
 		}
 	case wasm.OpcodeIf:
 		bt := c.readBlockType()
@@ -1530,6 +1528,9 @@ func (c *Compiler) lowerCurrentOpcode() {
 		case controlFrameKindFunction:
 			break // This is the very end of function.
 		case controlFrameKindLoop:
+			if ctrl.terminationCheckBlk != nil {
+				c.emitTerminationCheckBlock(ctrl)
+			}
 			// Loop header block can be reached from any br/br_table contained in the loop,
 			// so now that we've reached End of it, we can seal it.
 			builder.Seal(ctrl.blk)
@@ -5235,4 +5236,90 @@ func (c *Compiler) boundsCheckInMemory(memLen, offset, size ssa.Value) {
 	builder.AllocateInstruction().
 		AsExitIfTrueWithCode(c.execCtxPtrValue, cmp, wazevoapi.ExitCodeMemoryOutOfBounds).
 		Insert(builder)
+}
+
+// insertTerminationCheck emits, at the beginning of the loop header of ctrl,
+// the check used when ensureTermination is enabled:
+//
+//	loopHeader(params...):
+//		execCtx.fuel--
+//		if execCtx.fuel > 0 { goto body }
+//		goto check
+//	body:
+//		... loop body ...
+//	check:
+//		checkModuleExitCode(execCtx) // exits into Go, which resets fuel.
+//		goto loopHeader(params...)
+//
+// Exiting into Go is expensive, so it only happens once every
+// terminationCheckFuel iterations instead of on every loop iteration. The
+// cold block jumps back to the loop header rather than to a join block so the
+// hot path has no critical edge. Its instructions are emitted at the end of the
+// loop (emitTerminationCheckBlock) so that, since successors are ordered by
+// their first instruction, the block layout places it after the loop body
+// rather than between the header and the body.
+//
+// On return, the current block is the block holding the loop body.
+func (c *Compiler) insertTerminationCheck(ctrl *controlFrame) {
+	builder := c.ssaBuilder
+
+	// The fuel lives in the execution context rather than in an SSA variable:
+	// callees and Go read and update the same counter, so a loop that calls
+	// functions with loops accounts for their iterations too.
+	fuel := builder.AllocateInstruction().
+		AsLoad(c.execCtxPtrValue, wazevoapi.ExecutionContextOffsetFuel.U32(), ssa.TypeI64).
+		Insert(builder).Return()
+	one := builder.AllocateInstruction().AsIconst64(1).Insert(builder).Return()
+	newFuel := builder.AllocateInstruction().AsIsub(fuel, one).Insert(builder).Return()
+	builder.AllocateInstruction().
+		AsStore(ssa.OpcodeStore, newFuel, c.execCtxPtrValue, wazevoapi.ExecutionContextOffsetFuel.U32()).
+		Insert(builder)
+	zero := builder.AllocateInstruction().AsIconst64(0).Insert(builder).Return()
+	hasFuel := builder.AllocateInstruction().
+		AsIcmp(newFuel, zero, ssa.IntegerCmpCondSignedGreaterThan).
+		Insert(builder).Return()
+
+	checkBlk, bodyBlk := builder.AllocateBasicBlock(), builder.AllocateBasicBlock()
+	builder.AllocateInstruction().AsBrnz(hasFuel, ssa.ValuesNil, bodyBlk).Insert(builder)
+	c.insertJumpToBlock(ssa.ValuesNil, checkBlk)
+
+	// The Wasm-level loop parameters are the loop header's params, which are on
+	// the value stack. They are passed back unchanged.
+	state := c.state()
+	ctrl.terminationCheckBlk = checkBlk
+	ctrl.terminationCheckArgs = c.allocateVarLengthValues(
+		len(state.values)-ctrl.originalStackLenWithoutParam,
+		state.values[ctrl.originalStackLenWithoutParam:]...)
+
+	// Without the check, the loop body would be lowered in the loop header, which
+	// inherits the known safe bounds of the block before the loop, with the
+	// absolute addresses dropped since the header is not sealed yet (the memory
+	// can move in a later iteration). Keep the same knowledge for the body, whose
+	// only predecessor is the header: the current known safe bounds are still
+	// those of the block before the loop.
+	c.resetAbsoluteAddressInSafeBounds()
+	c.finalizeKnownSafeBoundsAtTheEndOfBlock(ctrl.blk.ID())
+
+	builder.SetCurrentBlock(bodyBlk)
+	builder.Seal(bodyBlk)
+	builder.Seal(checkBlk)
+}
+
+// emitTerminationCheckBlock emits the cold block created by
+// insertTerminationCheck. It must run before the loop header is sealed. It
+// changes the current block, so the caller must switch to the block it lowers
+// next.
+func (c *Compiler) emitTerminationCheckBlock(ctrl controlFrame) {
+	builder := c.ssaBuilder
+	builder.SetCurrentBlock(ctrl.terminationCheckBlk)
+	checkModuleExitCodePtr := builder.AllocateInstruction().
+		AsLoad(c.execCtxPtrValue,
+			wazevoapi.ExecutionContextOffsetCheckModuleExitCodeTrampolineAddress.U32(),
+			ssa.TypeI64,
+		).Insert(builder).Return()
+	args := c.allocateVarLengthValues(1, c.execCtxPtrValue)
+	builder.AllocateInstruction().
+		AsCallIndirect(checkModuleExitCodePtr, &c.checkModuleExitCodeSig, args).
+		Insert(builder)
+	c.insertJumpToBlock(ctrl.terminationCheckArgs, ctrl.blk)
 }

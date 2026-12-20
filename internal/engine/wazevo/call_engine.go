@@ -147,8 +147,28 @@ type (
 		// memclrAddress holds the address of memclrNoHeapPointers implemented
 		// by the Go runtime. See memclr.go.
 		memclrAddress uintptr
+		// fuel is the countdown used by the termination check emitted at loop
+		// headers when ensureTermination is enabled. Compiled code decrements
+		// it inline and only exits into Go (ExitCodeCheckModuleExitCode)
+		// once it drops to zero or below, at which point Go resets it.
+		fuel int64
 	}
 )
+
+// terminationCheckFuel is the number of loop iterations compiled code runs,
+// when ensureTermination is enabled, between two exits into Go to check
+// whether the module has been closed. Exiting into Go is also what lets the Go
+// scheduler and the garbage collector's stop-the-world make progress, since
+// compiled code cannot be preempted asynchronously, so this bounds both the
+// cancellation latency and the GC pause caused by a spinning module.
+//
+// With 1<<14, a tight loop exits about every 25µs on an Apple M1, which keeps
+// the cost of the exits themselves below measurement noise; larger values did
+// not make compute-heavy guests measurably faster. A loop whose body runs
+// longer without containing a loop exits proportionally less often.
+//
+// This is a variable so that tests can lower it.
+var terminationCheckFuel int64 = 1 << 14
 
 func (c *callEngine) requiredInitialStackSize() int {
 	const initialStackSizeDefault = 10240
@@ -342,6 +362,7 @@ func (c *callEngine) callWithStack(ctx context.Context, paramResultStack []uint6
 	if c.stackTop&(16-1) != 0 {
 		panic("BUG: stack must be aligned to 16 bytes")
 	}
+	c.execCtx.fuel = terminationCheckFuel
 	entrypoint(c.preambleExecutable, c.executable, c.execCtxPtr, c.parent.opaquePtr, paramResultPtr, c.stackTop)
 	for {
 		switch ec := c.execCtx.exitCode; ec & wazevoapi.ExitCodeMask {
@@ -488,6 +509,7 @@ func (c *callEngine) callWithStack(ctx context.Context, paramResultStack []uint6
 			if err := m.FailIfClosed(); err != nil {
 				panic(err)
 			}
+			c.execCtx.fuel = terminationCheckFuel
 			c.execCtx.exitCode = wazevoapi.ExitCodeOK
 			afterGoFunctionCallEntrypoint(c.execCtx.goCallReturnAddress, c.execCtxPtr,
 				uintptr(unsafe.Pointer(c.execCtx.stackPointerBeforeGoCall)), c.execCtx.framePointerBeforeGoCall)

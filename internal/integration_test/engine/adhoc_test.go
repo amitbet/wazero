@@ -175,6 +175,60 @@ func testEnsureTerminationOnClose(t *testing.T, r wazero.Runtime) {
 		require.Contains(t, err.Error(), "module closed with context deadline exceeded")
 	})
 
+	t.Run("context cancel is prompt", func(t *testing.T) {
+		_, infinite := newInfiniteLoopFn(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		canceledAt := make(chan time.Time, 1)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			canceledAt <- time.Now()
+			cancel()
+		}()
+		_, err = infinite.Call(ctx)
+		latency := time.Since(<-canceledAt)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "module closed with context canceled")
+		// The loop checks for termination every terminationCheckFuel iterations,
+		// which takes microseconds, so this generous bound only fails if the
+		// check never runs.
+		require.True(t, latency < 2*time.Second, "cancellation took %v", latency)
+	})
+
+	t.Run("GC completes while spinning", func(t *testing.T) {
+		_, infinite := newInfiniteLoopFn(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			close(started)
+			_, err := infinite.Call(ctx)
+			done <- err
+		}()
+		<-started
+		time.Sleep(50 * time.Millisecond) // Let the module spin.
+
+		// The garbage collector's stop-the-world can only complete once the
+		// spinning goroutine returns to Go, which the termination check does
+		// periodically even when the context is not canceled.
+		gcDone := make(chan time.Duration, 1)
+		go func() {
+			start := time.Now()
+			runtime.GC()
+			gcDone <- time.Since(start)
+		}()
+		select {
+		case d := <-gcDone:
+			require.True(t, d < 2*time.Second, "GC took %v", d)
+		case <-time.After(10 * time.Second):
+			t.Fatal("GC blocked by the spinning module")
+		}
+
+		cancel()
+		err := <-done
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "module closed with context canceled")
+	})
+
 	t.Run("explicit close of module", func(t *testing.T) {
 		module, infinite := newInfiniteLoopFn(t)
 		go func() {
