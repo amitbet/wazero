@@ -77,9 +77,12 @@ type (
 		maxSSABlockID label
 
 		spillSlotSize int64
-		spillSlots    map[regalloc.VRegID]int64
-		currentABI    *backend.FunctionABI
-		clobberedRegs []regalloc.VReg
+		// trapIslandCtxSlot is the offset from RSP of the stack slot holding the
+		// execution context for the trap islands, if there are any.
+		trapIslandCtxSlot int64
+		spillSlots        map[regalloc.VRegID]int64
+		currentABI        *backend.FunctionABI
+		clobberedRegs     []regalloc.VReg
 
 		maxRequiredStackSizeForCalls int64
 
@@ -193,13 +196,6 @@ type trapIsland struct {
 	code wazevoapi.ExitCode
 	l    label
 }
-
-// trapIslandCtxOffsetFromRSP is where a conditional-trap site stores the
-// execution context pointer for the island to reload: the word just below
-// the stack pointer (disp32 -16), which holds no live data and cannot be
-// overwritten between the site and the island (no call or push intervenes,
-// and signal handlers run on their own stack).
-const trapIslandCtxOffsetFromRSP uint32 = 0xffff_fff0
 
 // getOrCreateTrapIsland returns the label of this function's shared trap
 // island for the given exit code, allocating it on first use. The island
@@ -331,6 +327,11 @@ func (m *machine) RegAlloc() {
 	rf := m.regAllocFn
 	m.regAllocStarted = true
 	m.regAlloc.DoAllocation(&rf)
+	if len(m.trapIslands) > 0 {
+		// The prologue saves the execution context for the trap islands here.
+		m.trapIslandCtxSlot = m.spillSlotSize
+		m.spillSlotSize += 8
+	}
 	// Now that we know the final spill slot size, we must align spillSlotSize to 16 bytes.
 	m.spillSlotSize = (m.spillSlotSize + 15) &^ 15
 }
@@ -1069,7 +1070,7 @@ func (m *machine) LowerInstr(instr *ssa.Instruction) {
 			// specific site.
 			m.lowerExitIfTrueWithCode(m.c.VRegOf(execCtx), c, code)
 		} else {
-			m.lowerExitIfTrueWithCodeShared(m.c.VRegOf(execCtx), c, code)
+			m.lowerExitIfTrueWithCodeShared(c, code)
 		}
 	case ssa.OpcodeLoad:
 		ptr, offset, typ := instr.LoadData()
@@ -1657,25 +1658,15 @@ func (m *machine) lowerExitIfTrueWithCode(execCtx regalloc.VReg, cond ssa.Value,
 // code, instead of inlining the whole exit sequence at each site. The hot
 // path falls through (the branch is taken only when trapping), and the
 // island is materialized once, after register allocation, by
-// emitTrapIslands.
-func (m *machine) lowerExitIfTrueWithCodeShared(execCtx regalloc.VReg, cond ssa.Value, code wazevoapi.ExitCode) {
+// emitTrapIslands. The island gets the execution context from the frame, where
+// the prologue saves it, so that the sites don't have to keep it in a register.
+func (m *machine) lowerExitIfTrueWithCodeShared(cond ssa.Value, code wazevoapi.ExitCode) {
 	condDef := m.c.ValueDefinition(cond)
 	if !m.c.MatchInstr(condDef, ssa.OpcodeIcmp) {
 		panic("TODO: ExitIfTrue must come after Icmp at the moment: " + condDef.Instr.Opcode().String())
 	}
 	cvalInstr := condDef.Instr
 	cvalInstr.MarkLowered()
-
-	// The island runs after register allocation and needs the execution
-	// context in a known location; unlike arm64 there is no reserved scratch
-	// register, so it is handed over through the word just below the stack
-	// pointer (see trapIslandCtxOffsetFromRSP).
-	store := m.allocateInstr().asMovRM(
-		execCtx,
-		newOperandMem(m.newAmodeImmReg(trapIslandCtxOffsetFromRSP, rspVReg)),
-		8,
-	)
-	m.insert(store)
 
 	x, y, c := cvalInstr.IcmpData()
 	xx, yy := m.c.ValueDefinition(x), m.c.ValueDefinition(y)

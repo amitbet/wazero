@@ -18,8 +18,9 @@ func (m *machine) PostRegAlloc() {
 // lowerExitIfTrueWithCodeShared at the end of the function body. Islands are
 // only ever branched to (never fallen into) and never return, so they can be
 // emitted after register allocation using real registers only: the execution
-// context arrives in the reserved tmp register and x17 serves as scratch,
-// which is fine to clobber on a path that exits the function.
+// context is loaded into the reserved tmp register from the slot next to the
+// frame size (see createFrameSizeSlot) and x17 serves as scratch, which is fine
+// to clobber on a path that exits the function.
 func (m *machine) emitTrapIslands() {
 	if len(m.trapIslands) == 0 {
 		return
@@ -39,6 +40,12 @@ func (m *machine) emitTrapIslands() {
 		pos := m.labelPositionPool.GetOrAllocate(int(ti.l))
 		pos.begin, pos.end = nop, nop
 		cur = linkInstr(cur, nop)
+
+		loadExecCtx := m.allocateInstr()
+		mode0 := m.amodePool.Allocate()
+		*mode0 = addressMode{kind: addressModeKindRegUnsignedImm12, rn: spVReg, imm: 8}
+		loadExecCtx.asULoad(tmpRegVReg, mode0, 64)
+		cur = linkInstr(cur, loadExecCtx)
 
 		// Set the exit code in the execution context.
 		movz := m.allocateInstr()
@@ -217,7 +224,7 @@ func (m *machine) setupPrologue() {
 	//         |   spill slot N  |                |   spill slot N  |      |
 	//         |   ............  |                |   ............  |      |
 	//         |   spill slot 0  |                |   spill slot 0  | <----+
-	// SP--->  +-----------------+                |     xxxxxx      |  ;; unused space to make it 16-byte aligned.
+	// SP--->  +-----------------+                |     xxxxxx      |  ;; the execution context if there are trap islands, otherwise unused.
 	//                                            |   frame_size    |
 	//                                            +-----------------+ <---- SP
 	//            (low address)
@@ -264,7 +271,13 @@ func (m *machine) createFrameSizeSlot(cur *instruction, s int64) *instruction {
 		true, // Decrement before store.
 	)
 	store := m.allocateInstr()
-	store.asStore(operandNR(frameSizeReg), _amode, 64)
+	if len(m.trapIslands) > 0 {
+		// Save the execution context, which is the first argument, in the otherwise
+		// unused half of the slot. That is where the trap islands get it from.
+		store.asStorePair64(frameSizeReg, x0VReg, _amode)
+	} else {
+		store.asStore(operandNR(frameSizeReg), _amode, 64)
+	}
 	cur = linkInstr(cur, store)
 	return cur
 }
