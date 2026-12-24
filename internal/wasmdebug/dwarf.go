@@ -30,6 +30,16 @@ func NewDWARFLines(d *dwarf.Data) *DWARFLines {
 	return &DWARFLines{d: d, linesPerEntry: map[dwarf.Offset][]line{}}
 }
 
+// Empty returns true if there is no DWARF data to look up. That is the case when
+// the binary doesn't have any DWARF custom section.
+func (d *DWARFLines) Empty() bool {
+	if d == nil || d.d == nil {
+		return true
+	}
+	ent, err := d.d.Reader().Next()
+	return err != nil || ent == nil
+}
+
 // isTombstoneAddr returns true if the given address is invalid a.k.a tombstone address which was made no longer valid
 // by linker. According to the DWARF spec[1], the value is encoded as 0xffffffff for Wasm (as 32-bit target),
 // but some tools encode it either in -1, -2 [2] or 1<<32 (This might not be by tools, but by debug/dwarf package's bug).

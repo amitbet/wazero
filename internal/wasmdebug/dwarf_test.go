@@ -236,3 +236,15 @@ func TestDWARFLines_Line_TinyGo(t *testing.T) {
 		})
 	}
 }
+
+func TestDWARFLines_Empty(t *testing.T) {
+	// Debug info is enabled, but the binary has no DWARF custom section.
+	mod, err := binary.DecodeModule([]byte("\x00asm\x01\x00\x00\x00"), api.CoreFeaturesV2, wasm.MemoryLimitPages, false, true, false)
+	require.NoError(t, err)
+	require.NotNil(t, mod.DWARFLines)
+	require.True(t, mod.DWARFLines.Empty())
+
+	mod, err = binary.DecodeModule(dwarftestdata.TinyGoWasm, api.CoreFeaturesV2, wasm.MemoryLimitPages, false, true, false)
+	require.NoError(t, err)
+	require.False(t, mod.DWARFLines.Empty())
+}

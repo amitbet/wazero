@@ -248,7 +248,10 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 		return nil, err
 	}
 
-	needSourceInfo := module.DWARFLines != nil
+	// Tracking the source offsets costs compilation time and memory, and keeps
+	// every trap exit sequence inline, so only do that when they can be observed:
+	// through the DWARF line info, or by the stack iterator given to listeners.
+	needSourceInfo := module.DWARFLines != nil && (withListener || !module.DWARFLines.Empty())
 
 	ssaBuilder := ssa.NewBuilder()
 	be := backend.NewCompiler(ctx, machine, ssaBuilder)
@@ -279,7 +282,7 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 				return nil, fmt.Errorf("compile function %d/%d: %v", i, len(module.CodeSection)-1, err)
 			}
 
-			relocator.appendFunction(fctx, module, cm, i, fidx, body, relsPerFunc, be.SourceOffsetInfo())
+			relocator.appendFunction(fctx, module, cm, i, fidx, body, relsPerFunc, be.SourceOffsetInfo(), needSourceInfo)
 		}
 		cm.tryTableInfo = fe.TryTableMetadata()
 	} else {
@@ -363,7 +366,7 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 
 		for i := range compiledFuncs {
 			fn := &compiledFuncs[i]
-			relocator.appendFunction(fn.fctx, module, cm, fn.fnum, fn.fidx, fn.body, fn.relsPerFunc, fn.offsPerFunc)
+			relocator.appendFunction(fn.fctx, module, cm, fn.fnum, fn.fidx, fn.body, fn.relsPerFunc, fn.offsPerFunc, needSourceInfo)
 		}
 		cm.tryTableInfo = sharedTTM.Table()
 	}
@@ -448,12 +451,12 @@ func (r *engineRelocator) appendFunction(
 	body []byte,
 	relsPerFunc []backend.RelocationInfo,
 	offsPerFunc []backend.SourceOffsetInfo,
+	needSourceInfo bool,
 ) {
 	// Align 16-bytes boundary.
 	r.totalSize = (r.totalSize + 15) &^ 15
 	cm.functionOffsets[fnum] = r.totalSize
 
-	needSourceInfo := module.DWARFLines != nil
 	if needSourceInfo {
 		// At the beginning of the function, we add the offset of the function body so that
 		// we can resolve the source location of the call site of before listener call.
