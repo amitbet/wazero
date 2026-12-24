@@ -28,6 +28,34 @@ const (
 	IntegerCmpCondUnsignedLessThanOrEqual
 )
 
+// Invert returns the condition which holds if and only if this one doesn't.
+func (i IntegerCmpCond) Invert() IntegerCmpCond {
+	switch i {
+	case IntegerCmpCondEqual:
+		return IntegerCmpCondNotEqual
+	case IntegerCmpCondNotEqual:
+		return IntegerCmpCondEqual
+	case IntegerCmpCondSignedLessThan:
+		return IntegerCmpCondSignedGreaterThanOrEqual
+	case IntegerCmpCondSignedGreaterThanOrEqual:
+		return IntegerCmpCondSignedLessThan
+	case IntegerCmpCondSignedGreaterThan:
+		return IntegerCmpCondSignedLessThanOrEqual
+	case IntegerCmpCondSignedLessThanOrEqual:
+		return IntegerCmpCondSignedGreaterThan
+	case IntegerCmpCondUnsignedLessThan:
+		return IntegerCmpCondUnsignedGreaterThanOrEqual
+	case IntegerCmpCondUnsignedGreaterThanOrEqual:
+		return IntegerCmpCondUnsignedLessThan
+	case IntegerCmpCondUnsignedGreaterThan:
+		return IntegerCmpCondUnsignedLessThanOrEqual
+	case IntegerCmpCondUnsignedLessThanOrEqual:
+		return IntegerCmpCondUnsignedGreaterThan
+	default:
+		panic("invalid integer comparison condition")
+	}
+}
+
 // String implements fmt.Stringer.
 func (i IntegerCmpCond) String() string {
 	switch i {

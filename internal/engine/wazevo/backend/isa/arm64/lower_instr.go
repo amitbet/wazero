@@ -1760,6 +1760,16 @@ func (m *machine) lowerExtend(arg, ret ssa.Value, from, to byte, signed bool) {
 	rd := m.compiler.VRegOf(ret)
 	def := m.compiler.ValueDefinition(arg)
 
+	if !signed && from == 32 && m.compiler.MatchInstr(def, ssa.OpcodeIreduce) {
+		// Zero-extending the lower 32 bits of a 64-bit value takes a single instruction.
+		def.Instr.MarkLowered()
+		def = m.compiler.ValueDefinition(def.Instr.Arg())
+		ext := m.allocateInstr()
+		ext.asExtend(rd, m.getOperand_NR(def, extModeNone).nr(), 32, 64, false)
+		m.insert(ext)
+		return
+	}
+
 	if instr := def.Instr; !signed && from == 32 && instr != nil {
 		// We can optimize out the unsigned extend because:
 		// 	Writes to the W register set bits [63:32] of the X register to zero
@@ -1770,6 +1780,7 @@ func (m *machine) lowerExtend(arg, ret ssa.Value, from, to byte, signed bool) {
 			ssa.OpcodeBand, ssa.OpcodeBor, ssa.OpcodeBnot,
 			ssa.OpcodeIshl, ssa.OpcodeUshr, ssa.OpcodeSshr,
 			ssa.OpcodeRotl, ssa.OpcodeRotr,
+			ssa.OpcodeIreduce, ssa.OpcodeIcmp,
 			ssa.OpcodeUload8, ssa.OpcodeUload16, ssa.OpcodeUload32:
 			// So, if the argument is the result of a 32-bit operation, we can just copy the register.
 			// It is highly likely that this copy will be optimized out after register allocation.

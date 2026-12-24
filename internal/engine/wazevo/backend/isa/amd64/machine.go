@@ -1400,7 +1400,13 @@ func (m *machine) lowerXmmCmovAfterRegAlloc(i *instruction) {
 
 func (m *machine) lowerExtend(_arg, ret ssa.Value, from, to byte, signed bool) {
 	rd0 := m.c.VRegOf(ret)
-	arg := m.getOperand_Mem_Reg(m.c.ValueDefinition(_arg))
+	def := m.c.ValueDefinition(_arg)
+	if !signed && from == 32 && m.c.MatchInstr(def, ssa.OpcodeIreduce) {
+		// Zero-extending the lower 32 bits of a 64-bit value takes a single instruction.
+		def.Instr.MarkLowered()
+		def = m.c.ValueDefinition(def.Instr.Arg())
+	}
+	arg := m.getOperand_Mem_Reg(def)
 
 	rd := m.c.AllocateVReg(ret.Type())
 

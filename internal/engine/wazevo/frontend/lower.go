@@ -367,6 +367,13 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		x := state.pop()
+		if def := builder.InstructionOfValue(x); def != nil && def.Opcode() == ssa.OpcodeIcmp {
+			// eqz of a comparison is the inverted comparison, which the backends can
+			// merge into a branch.
+			cx, cy, cond := def.IcmpData()
+			state.push(builder.AllocateInstruction().AsIcmp(cx, cy, cond.Invert()).Insert(builder).Return())
+			break
+		}
 		zero := builder.AllocateInstruction()
 		if op == wasm.OpcodeI32Eqz {
 			zero.AsIconst32(0)
@@ -1141,8 +1148,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		x := state.pop()
-		wrap := builder.AllocateInstruction().AsIreduce(x, ssa.TypeI32).Insert(builder).Return()
-		state.push(wrap)
+		state.push(c.lowerI32Wrap(x))
 	case wasm.OpcodeGlobalGet:
 		index := c.readI32u()
 		if state.unreachable {
@@ -4308,12 +4314,46 @@ func (c *Compiler) lowerTailCallReturnCallRef(typeIndex uint32) {
 	c.lowerReturn(builder)
 }
 
+// lowerI32Wrap lowers i32.wrap_i64.
+func (c *Compiler) lowerI32Wrap(x ssa.Value) ssa.Value {
+	builder := c.ssaBuilder
+	if def := builder.InstructionOfValue(x); def != nil {
+		switch def.Opcode() {
+		case ssa.OpcodeUExtend, ssa.OpcodeSExtend:
+			// Wrapping undoes the extension from 32 bits.
+			if arg := def.Arg(); arg.Type() == ssa.TypeI32 {
+				if from, _, _ := def.ExtendData(); from == 32 {
+					return arg
+				}
+			}
+		case ssa.OpcodeIconst:
+			return builder.AllocateInstruction().AsIconst32(uint32(def.ConstantVal())).Insert(builder).Return()
+		}
+	}
+	return builder.AllocateInstruction().AsIreduce(x, ssa.TypeI32).Insert(builder).Return()
+}
+
+// safeBoundKey returns the value under which the known safe bound of the given
+// base address is recorded.
+//
+// It is the address itself, unless that was wrapped from a 64-bit value. Then it
+// is that value, so that accesses through the same 64-bit pointer share their
+// bounds check even though each one wraps it again. This is how the Go compiler
+// emits all the memory accesses, since it holds pointers in i64 locals. There
+// is no ambiguity since a 64-bit value is never a base address by itself.
+func (c *Compiler) safeBoundKey(baseAddr ssa.Value) ssa.ValueID {
+	if def := c.ssaBuilder.InstructionOfValue(baseAddr); def != nil && def.Opcode() == ssa.OpcodeIreduce {
+		return def.Arg().ID()
+	}
+	return baseAddr.ID()
+}
+
 // memOpSetup inserts the bounds check and calculates the address of the memory operation (loads/stores).
 func (c *Compiler) memOpSetup(baseAddr ssa.Value, constOffset, operationSizeInBytes uint64) (address ssa.Value) {
 	address = ssa.ValueInvalid
 	builder := c.ssaBuilder
 
-	baseAddrID := baseAddr.ID()
+	baseAddrID := c.safeBoundKey(baseAddr)
 	ceil := constOffset + operationSizeInBytes
 	if known := c.getKnownSafeBound(baseAddrID); known.valid() {
 		// We reuse the calculated absolute address even if the bound is not known to be safe.

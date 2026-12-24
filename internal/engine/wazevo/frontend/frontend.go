@@ -555,6 +555,9 @@ func (c *Compiler) recordKnownSafeBound(v ssa.ValueID, safeBound uint64, absolut
 		c.knownSafeBoundsSet = append(c.knownSafeBoundsSet, v)
 	} else if safeBound > exiting.bound {
 		c.knownSafeBounds[v].bound = safeBound
+		if !exiting.absoluteAddr.Valid() {
+			c.knownSafeBounds[v].absoluteAddr = absoluteAddr
+		}
 	}
 }
 
