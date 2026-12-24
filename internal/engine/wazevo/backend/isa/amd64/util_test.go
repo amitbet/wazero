@@ -44,6 +44,10 @@ func (m *mockCompiler) LoopNestingForestRoots() []ssa.BasicBlock { panic("TODO")
 
 func (m *mockCompiler) SourceOffsetInfo() []backend.SourceOffsetInfo { return nil }
 
+func (m *mockCompiler) SetInlineTrapExits(bool) {}
+
+func (m *mockCompiler) InlineTrapExits() bool { return false }
+
 func (m *mockCompiler) AddSourceOffsetInfo(int64, ssa.SourceOffset) {}
 
 func (m *mockCompiler) AddRelocationInfo(funcRef ssa.FuncRef, isTailCall bool) {

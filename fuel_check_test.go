@@ -89,7 +89,7 @@ func TestTerminationCheck_preservesRegisters(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, expected(iters), res[0])
 
-	// The function must be in the stack trace when it is interrupted.
+	// Cancellation must still stop the loop while values are kept in registers.
 	timeout, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
 	_, err = m.ExportedFunction("f").Call(timeout, 1<<62)

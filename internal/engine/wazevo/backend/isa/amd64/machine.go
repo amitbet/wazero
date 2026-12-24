@@ -1073,10 +1073,10 @@ func (m *machine) LowerInstr(instr *ssa.Instruction) {
 		m.lowerExitWithCode(m.c.VRegOf(execCtx), code)
 	case ssa.OpcodeExitIfTrueWithCode:
 		execCtx, c, code := instr.ExitIfTrueWithCodeData()
-		if instr.SourceOffset().Valid() {
-			// When source offset info is tracked (debug info), keep the exit
-			// sequence inline so the recorded trap address maps back to this
-			// specific site.
+		if m.c.InlineTrapExits() {
+			// When trap sites can be observed (DWARF line info or listeners), keep
+			// the exit sequence inline so the recorded trap address maps back to
+			// this specific site.
 			m.lowerExitIfTrueWithCode(m.c.VRegOf(execCtx), c, code)
 		} else {
 			m.lowerExitIfTrueWithCodeShared(c, code)

@@ -96,6 +96,13 @@ type Compiler interface {
 	// SourceOffsetInfo returns the source offset information for the current buffer offset.
 	SourceOffsetInfo() []SourceOffsetInfo
 
+	// SetInlineTrapExits sets whether trap exit sequences are emitted inline at each site, so
+	// that the trap address maps back to that site's source offset, instead of being shared.
+	SetInlineTrapExits(inline bool)
+
+	// InlineTrapExits returns the value set by SetInlineTrapExits.
+	InlineTrapExits() bool
+
 	// EmitByte appends a byte to the buffer. Used during the code emission.
 	EmitByte(b byte)
 
@@ -145,6 +152,7 @@ type compiler struct {
 	buf             []byte
 	relocations     []RelocationInfo
 	sourceOffsets   []SourceOffsetInfo
+	inlineTrapExits bool
 	// abis maps ssa.SignatureID to the ABI implementation.
 	abis                           []FunctionABI
 	argResultInts, argResultFloats []regalloc.RealReg
@@ -347,6 +355,13 @@ func (c *compiler) AddSourceOffsetInfo(executableOffset int64, sourceOffset ssa.
 		ExecutableOffset: executableOffset,
 	})
 }
+
+// SourceOffsetInfo implements Compiler.SourceOffsetInfo.
+// SetInlineTrapExits implements Compiler.SetInlineTrapExits.
+func (c *compiler) SetInlineTrapExits(inline bool) { c.inlineTrapExits = inline }
+
+// InlineTrapExits implements Compiler.InlineTrapExits.
+func (c *compiler) InlineTrapExits() bool { return c.inlineTrapExits }
 
 // SourceOffsetInfo implements Compiler.SourceOffsetInfo.
 func (c *compiler) SourceOffsetInfo() []SourceOffsetInfo {

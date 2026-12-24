@@ -248,13 +248,17 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 		return nil, err
 	}
 
-	// Tracking the source offsets costs compilation time and memory, and keeps
-	// every trap exit sequence inline, so only do that when they can be observed:
-	// through the DWARF line info, or by the stack iterator given to listeners.
-	needSourceInfo := module.DWARFLines != nil && (withListener || !module.DWARFLines.Empty())
+	// Source offsets of call sites are tracked whenever debug info is enabled: a listener
+	// on any module, including a host module this one calls, can read them through its
+	// stack iterator. Inline trap exit sequences, which disable the shared exits added in
+	// #2515, are only needed when a trap address can be mapped back to its own site:
+	// through the DWARF line info, or by the listeners of this module.
+	needSourceInfo := module.DWARFLines != nil
+	inlineTrapExits := needSourceInfo && (withListener || !module.DWARFLines.Empty())
 
 	ssaBuilder := ssa.NewBuilder()
 	be := backend.NewCompiler(ctx, machine, ssaBuilder)
+	be.SetInlineTrapExits(inlineTrapExits)
 	cm.executables.compileEntryPreambles(module, machine, be)
 	cm.functionOffsets = make([]int, localFns)
 
@@ -319,6 +323,7 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 				machine := newMachine()
 				ssaBuilder := ssa.NewBuilder()
 				be := backend.NewCompiler(ctx, machine, ssaBuilder)
+				be.SetInlineTrapExits(inlineTrapExits)
 				fe := frontend.NewFrontendCompiler(
 					module, ssaBuilder, &cm.offsets, ensureTermination, withListener, needSourceInfo).
 					WithTryTableMetadata(sharedTTM)
