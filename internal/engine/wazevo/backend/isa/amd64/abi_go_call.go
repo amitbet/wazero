@@ -346,6 +346,17 @@ var stackGrowSaveVRegs = []regalloc.VReg{
 
 // CompileStackGrowCallSequence implements backend.Machine.
 func (m *machine) CompileStackGrowCallSequence() []byte {
+	return m.compileRegisterPreservingExit(wazevoapi.ExitCodeGrowStack)
+}
+
+// CompileFuelCheckCallSequence implements backend.Machine.
+func (m *machine) CompileFuelCheckCallSequence() []byte {
+	return m.compileRegisterPreservingExit(wazevoapi.ExitCodeCheckModuleExitCode)
+}
+
+// compileRegisterPreservingExit compiles a function that exits into Go with the given code, and preserves all
+// the registers. RAX must hold the execution context.
+func (m *machine) compileRegisterPreservingExit(code wazevoapi.ExitCode) []byte {
 	cur := m.allocateNop()
 	m.rootInstr = cur
 
@@ -359,7 +370,7 @@ func (m *machine) CompileStackGrowCallSequence() []byte {
 
 	// Load the exitCode to the register.
 	exitCodeReg := r12VReg // Already saved.
-	cur = linkInstr(cur, m.allocateInstr().asImm(exitCodeReg, uint64(wazevoapi.ExitCodeGrowStack), false))
+	cur = linkInstr(cur, m.allocateInstr().asImm(exitCodeReg, uint64(code), false))
 
 	saveRsp, saveRbp, setExitCode := m.allocateExitInstructions(execCtrPtr, exitCodeReg)
 	cur = linkInstr(cur, setExitCode)

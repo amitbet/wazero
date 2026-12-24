@@ -178,6 +178,8 @@ func (m *machine) LowerInstr(instr *ssa.Instruction) {
 		} else {
 			m.lowerExitIfTrueWithCodeShared(c, code)
 		}
+	case ssa.OpcodeFuelCheck:
+		m.lowerFuelCheck(m.compiler.VRegOf(instr.Arg()))
 	case ssa.OpcodeStore, ssa.OpcodeIstore8, ssa.OpcodeIstore16, ssa.OpcodeIstore32:
 		m.lowerStore(instr)
 	case ssa.OpcodeLoad:
@@ -2009,6 +2011,46 @@ func (m *machine) lowerExitIfTrueWithCode(execCtxVReg regalloc.VReg, cond ssa.Va
 	// conditional branch target is after exit.
 	l := m.insertBrTargetLabel()
 	cbr.asCondBr(condFlagFromSSAIntegerCmpCond(c).invert().asCond(), l, false /* ignored */)
+}
+
+// lowerFuelCheck lowers ssa.OpcodeFuelCheck. The cold part is emitted by
+// emitFuelIslands after register allocation, and preserves all the registers.
+func (m *machine) lowerFuelCheck(execCtx regalloc.VReg) {
+	fuel := m.compiler.AllocateVReg(ssa.TypeI64)
+
+	load := m.allocateInstr()
+	mode := m.amodePool.Allocate()
+	*mode = addressMode{kind: addressModeKindRegUnsignedImm12, rn: execCtx, imm: wazevoapi.ExecutionContextOffsetFuel.I64()}
+	load.asULoad(fuel, mode, 64)
+	m.insert(load)
+
+	newFuel := m.compiler.AllocateVReg(ssa.TypeI64)
+	sub := m.allocateInstr()
+	sub.asALU(aluOpSubS, newFuel, operandNR(fuel), operandImm12(1, 0), true)
+	m.insert(sub)
+
+	store := m.allocateInstr()
+	mode2 := m.amodePool.Allocate()
+	*mode2 = *mode
+	store.asStore(operandNR(newFuel), mode2, 64)
+	m.insert(store)
+
+	island := fuelIsland{entry: m.nextLabel, resume: m.nextLabel + 1}
+	m.nextLabel += 2
+	m.fuelIslands = append(m.fuelIslands, island)
+	if m.maxRequiredStackSizeForCalls < fuelCheckCallSequenceStackSize {
+		m.maxRequiredStackSizeForCalls = fuelCheckCallSequenceStackSize
+	}
+
+	cbr := m.allocateInstr()
+	cbr.asCondBr(le.asCond(), island.entry, false /* ignored */)
+	m.insert(cbr)
+
+	nop := m.allocateInstr()
+	nop.asNop0WithLabel(island.resume)
+	pos := m.labelPositionPool.GetOrAllocate(int(island.resume))
+	pos.begin, pos.end = nop, nop
+	m.insert(nop)
 }
 
 // lowerExitIfTrueWithCodeShared lowers a conditional trap by branching to a

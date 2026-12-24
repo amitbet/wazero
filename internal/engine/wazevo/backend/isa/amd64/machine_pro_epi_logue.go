@@ -10,7 +10,43 @@ import (
 func (m *machine) PostRegAlloc() {
 	m.setupPrologue()
 	m.postRegAlloc()
+	m.emitFuelIslands()
 	m.emitTrapIslands()
+}
+
+// emitFuelIslands emits the cold part of each fuel check:
+//
+//	xchg %rax, ctxSlot(%rsp)  ;; RAX = the execution context, see setupPrologue.
+//	callq *trampoline(%rax)   ;; CompileFuelCheckCallSequence, which preserves all the registers.
+//	xchg %rax, ctxSlot(%rsp)
+//	jmp resume
+//
+// No register is clobbered, so this is invisible to the register allocator.
+func (m *machine) emitFuelIslands() {
+	if len(m.fuelIslands) == 0 {
+		return
+	}
+	lastPos := m.orderedSSABlockLabelPos[len(m.orderedSSABlockLabelPos)-1]
+	cur := lastPos.end
+	for cur.next != nil {
+		cur = cur.next
+	}
+	swap := func(cur *instruction) *instruction {
+		slot := newOperandMem(m.newAmodeImmReg(uint32(m.trapIslandCtxSlot), rspVReg))
+		return linkInstr(cur, m.allocateInstr().asXCHG(raxVReg, slot, 8))
+	}
+	for _, island := range m.fuelIslands {
+		nop := m.allocateInstr().asNop0WithLabel(island.entry)
+		pos := m.labelPositionPool.GetOrAllocate(int(island.entry))
+		pos.begin, pos.end = nop, nop
+		cur = linkInstr(cur, nop)
+		cur = swap(cur)
+		cur = linkInstr(cur, m.allocateInstr().asCallIndirect(newOperandMem(m.newAmodeImmReg(
+			wazevoapi.ExecutionContextOffsetCheckModuleExitCodeTrampolineAddress.U32(), raxVReg)), nil))
+		cur = swap(cur)
+		cur = linkInstr(cur, m.allocateInstr().asJmp(newOperandLabel(island.resume)))
+	}
+	lastPos.end = cur
 }
 
 // emitTrapIslands materializes the shared trap islands allocated by
@@ -184,8 +220,8 @@ func (m *machine) setupPrologue() {
 		//             (low address)
 	}
 
-	if len(m.trapIslands) > 0 {
-		// The execution context is the first argument. See emitTrapIslands.
+	if len(m.trapIslands) > 0 || len(m.fuelIslands) > 0 {
+		// The execution context is the first argument. See emitTrapIslands and emitFuelIslands.
 		cur = linkInstr(cur, m.allocateInstr().asMovRM(
 			raxVReg, newOperandMem(m.newAmodeImmReg(uint32(m.trapIslandCtxSlot), rspVReg)), 8,
 		))

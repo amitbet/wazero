@@ -64,6 +64,8 @@ type (
 		// sequences, one per exit code, emitted once after register
 		// allocation (see lowerExitIfTrueWithCodeShared and emitTrapIslands).
 		trapIslands []trapIsland
+		// fuelIslands are the cold parts of this function's ssa.OpcodeFuelCheck.
+		fuelIslands []fuelIsland
 
 		// spillSlotSize is the size of the stack slot in bytes used for spilling registers.
 		// During the execution of the function, the stack looks like:
@@ -119,6 +121,12 @@ type (
 		// Next block's labelPosition.
 		nextLabel label
 		offset    int64
+	}
+
+	// fuelIsland is the out-of-line part of a fuel check. entry is the label of the island,
+	// and resume is the one of the instruction after the check.
+	fuelIsland struct {
+		entry, resume label
 	}
 
 	// trapIsland is a shared per-function exit sequence for conditional traps
@@ -280,6 +288,7 @@ func (m *machine) Reset() {
 	m.perBlockHead, m.perBlockEnd, m.rootInstr = nil, nil, nil
 	m.orderedSSABlockLabelPos = m.orderedSSABlockLabelPos[:0]
 	m.trapIslands = m.trapIslands[:0]
+	m.fuelIslands = m.fuelIslands[:0]
 }
 
 // getOrCreateTrapIsland returns the label of this function's shared trap

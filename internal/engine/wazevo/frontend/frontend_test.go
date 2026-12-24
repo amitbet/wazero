@@ -253,55 +253,21 @@ blk1: () <-- (blk0,blk1)
 			name: "loop - br / ensure termination", m: testcases.LoopBr.Module,
 			ensureTermination: true,
 			exp: `
-signatures:
-	sig2: i64_v
-
 blk0: (exec_ctx:i64, module_ctx:i64)
 	Jump blk1
 
-blk1: () <-- (blk0,blk4,blk3)
-	v2:i64 = Load exec_ctx, 0x4e8
-	v3:i64 = Iconst_64 0x1
-	v4:i64 = Isub v2, v3
-	Store v4, exec_ctx, 0x4e8
-	v5:i64 = Iconst_64 0x0
-	v6:i32 = Icmp gt_s, v4, v5
-	Brnz v6, blk4
-	Jump blk3
+blk1: () <-- (blk0,blk1)
+	FuelCheck exec_ctx
+	Jump blk1
 
 blk2: ()
-
-blk3: () <-- (blk1)
-	v7:i64 = Load exec_ctx, 0x58
-	CallIndirect v7:sig2, exec_ctx
-	Jump blk1
-
-blk4: () <-- (blk1)
-	Jump blk1
 `,
 			expAfterPasses: `
-signatures:
-	sig2: i64_v
-
 blk0: (exec_ctx:i64, module_ctx:i64)
 	Jump fallthrough
 
-blk1: () <-- (blk0,blk4,blk3)
-	v2:i64 = Load exec_ctx, 0x4e8
-	v3:i64 = Iconst_64 0x1
-	v4:i64 = Isub v2, v3
-	Store v4, exec_ctx, 0x4e8
-	v5:i64 = Iconst_64 0x0
-	v6:i32 = Icmp gt_s, v4, v5
-	Brz v6, blk3
-	Jump fallthrough
-
-blk4: () <-- (blk1)
-	Jump blk1
-
-blk3: () <-- (blk1)
-	v7:i64 = Load exec_ctx, 0x58
-	CallIndirect v7:sig2, exec_ctx
+blk1: () <-- (blk0,blk1)
+	FuelCheck exec_ctx
 	Jump blk1
 `,
 		},

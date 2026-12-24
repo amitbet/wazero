@@ -11,7 +11,74 @@ import (
 func (m *machine) PostRegAlloc() {
 	m.setupPrologue()
 	m.postRegAlloc()
+	m.emitFuelIslands()
 	m.emitTrapIslands()
+}
+
+// fuelCheckLROffset is where a fuel island saves LR in the execution context:
+// the last element of savedRegisters, which is not used by CompileFuelCheckCallSequence.
+const fuelCheckLROffset = int64(wazevoapi.ExecutionContextOffsetSavedRegistersBegin) + 63*16
+
+// fuelCheckX0Offset is the same as fuelCheckLROffset, but where CompileFuelCheckCallSequence saves x0.
+const fuelCheckX0Offset = fuelCheckLROffset - 16
+
+// fuelCheckCallSequenceStackSize is the stack size used by CompileFuelCheckCallSequence.
+const fuelCheckCallSequenceStackSize = 32
+
+func (m *machine) linkLoad(cur *instruction, rd, base regalloc.VReg, offset int64) *instruction {
+	i := m.allocateInstr()
+	mode := m.amodePool.Allocate()
+	*mode = addressMode{kind: addressModeKindRegUnsignedImm12, rn: base, imm: offset}
+	i.asULoad(rd, mode, 64)
+	return linkInstr(cur, i)
+}
+
+func (m *machine) linkStore(cur *instruction, rs, base regalloc.VReg, offset int64) *instruction {
+	i := m.allocateInstr()
+	mode := m.amodePool.Allocate()
+	*mode = addressMode{kind: addressModeKindRegUnsignedImm12, rn: base, imm: offset}
+	i.asStore(operandNR(rs), mode, 64)
+	return linkInstr(cur, i)
+}
+
+// emitFuelIslands emits the cold part of each fuel check:
+//
+//	ldr tmp, [sp, #8]      ;; the execution context, see createFrameSizeSlot.
+//	str lr, [tmp, #lr]
+//	ldr tmp, [tmp, #trampoline]
+//	blr tmp                ;; CompileFuelCheckCallSequence, returns the execution context in tmp.
+//	ldr lr, [tmp, #lr]
+//	b resume
+//
+// Only the reserved tmp register is clobbered, so this is invisible to the register allocator.
+func (m *machine) emitFuelIslands() {
+	if len(m.fuelIslands) == 0 {
+		return
+	}
+	lastPos := m.orderedSSABlockLabelPos[len(m.orderedSSABlockLabelPos)-1]
+	cur := lastPos.end
+	for cur.next != nil {
+		cur = cur.next
+	}
+	for _, island := range m.fuelIslands {
+		nop := m.allocateInstr()
+		nop.asNop0WithLabel(island.entry)
+		pos := m.labelPositionPool.GetOrAllocate(int(island.entry))
+		pos.begin, pos.end = nop, nop
+		cur = linkInstr(cur, nop)
+
+		cur = m.linkLoad(cur, tmpRegVReg, spVReg, 8)
+		cur = m.linkStore(cur, lrVReg, tmpRegVReg, fuelCheckLROffset)
+		cur = m.linkLoad(cur, tmpRegVReg, tmpRegVReg, wazevoapi.ExecutionContextOffsetCheckModuleExitCodeTrampolineAddress.I64())
+		call := m.allocateInstr()
+		call.asCallIndirect(tmpRegVReg, nil)
+		cur = linkInstr(cur, call)
+		cur = m.linkLoad(cur, lrVReg, tmpRegVReg, fuelCheckLROffset)
+		br := m.allocateInstr()
+		br.asBr(island.resume)
+		cur = linkInstr(cur, br)
+	}
+	lastPos.end = cur
 }
 
 // emitTrapIslands materializes the shared trap islands allocated by
@@ -271,9 +338,9 @@ func (m *machine) createFrameSizeSlot(cur *instruction, s int64) *instruction {
 		true, // Decrement before store.
 	)
 	store := m.allocateInstr()
-	if len(m.trapIslands) > 0 {
+	if len(m.trapIslands) > 0 || len(m.fuelIslands) > 0 {
 		// Save the execution context, which is the first argument, in the otherwise
-		// unused half of the slot. That is where the trap islands get it from.
+		// unused half of the slot. That is where the trap and fuel islands get it from.
 		store.asStorePair64(frameSizeReg, x0VReg, _amode)
 	} else {
 		store.asStore(operandNR(frameSizeReg), _amode, 64)
@@ -560,6 +627,62 @@ func (m *machine) CompileStackGrowCallSequence() []byte {
 	cur = m.restoreRegistersInExecutionContext(cur, saveRequiredRegs)
 
 	// Then goes back the original address of this stack grow call.
+	ret := m.allocateInstr()
+	ret.asRet()
+	linkInstr(cur, ret)
+
+	m.encode(m.rootInstr)
+	return m.compiler.Buf()
+}
+
+// fuelCheckSaveRegs is all the allocatable registers except for x0 and LR, which are saved separately.
+var fuelCheckSaveRegs = func() (regs []regalloc.VReg) {
+	for _, typ := range regInfo.AllocatableRegisters {
+		for _, r := range typ {
+			if r != x0 && r != lr {
+				regs = append(regs, regInfo.RealRegToVReg[r])
+			}
+		}
+	}
+	return
+}()
+
+// CompileFuelCheckCallSequence implements backend.Machine.
+func (m *machine) CompileFuelCheckCallSequence() []byte {
+	cur := m.allocateInstr()
+	cur.asNop0()
+	m.rootInstr = cur
+
+	// The stack pointer is still the one of the caller, which has the execution context next to the frame size.
+	cur = m.linkLoad(cur, tmpRegVReg, spVReg, 8)
+	cur = m.linkStore(cur, x0VReg, tmpRegVReg, fuelCheckX0Offset)
+	mov := m.allocateInstr()
+	mov.asMove64(x0VReg, tmpRegVReg)
+	cur = linkInstr(cur, mov)
+	cur = m.saveRegistersInExecutionContext(cur, fuelCheckSaveRegs)
+
+	// Create an empty frame with the return address, so that the caller appears in the stack trace.
+	for _, r := range [2]regalloc.VReg{lrVReg, xzrVReg} {
+		push := m.allocateInstr()
+		mode := m.amodePool.Allocate()
+		*mode = addressMode{kind: addressModeKindPreIndex, rn: spVReg, imm: -16}
+		push.asStorePair64(r, xzrVReg, mode)
+		cur = linkInstr(cur, push)
+	}
+
+	cur = m.saveCurrentStackPointer(cur, x0VReg)
+	cur = m.setExitCode(cur, x0VReg, wazevoapi.ExitCodeCheckModuleExitCode)
+	cur = m.storeReturnAddressAndExit(cur)
+
+	cur = m.restoreRegistersInExecutionContext(cur, fuelCheckSaveRegs)
+	cur = m.linkLoad(cur, lrVReg, spVReg, 16)
+	cur = m.addsAddOrSubStackPointer(cur, spVReg, fuelCheckCallSequenceStackSize, true)
+
+	mov2 := m.allocateInstr()
+	mov2.asMove64(tmpRegVReg, x0VReg)
+	cur = linkInstr(cur, mov2)
+	cur = m.linkLoad(cur, x0VReg, tmpRegVReg, fuelCheckX0Offset)
+
 	ret := m.allocateInstr()
 	ret.asRet()
 	linkInstr(cur, ret)

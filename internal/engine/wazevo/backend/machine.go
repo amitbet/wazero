@@ -99,6 +99,10 @@ type (
 		// call the stack grow builtin function.
 		CompileStackGrowCallSequence() []byte
 
+		// CompileFuelCheckCallSequence returns the sequence of instructions shared by all functions to
+		// check whether the module is closed once the fuel runs out. See ssa.OpcodeFuelCheck.
+		CompileFuelCheckCallSequence() []byte
+
 		// CompileEntryPreamble returns the sequence of instructions shared by multiple functions to
 		// enter the function from Go.
 		CompileEntryPreamble(signature *ssa.Signature) []byte

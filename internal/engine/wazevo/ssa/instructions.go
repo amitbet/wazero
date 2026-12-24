@@ -205,6 +205,11 @@ const (
 	// OpcodeExitIfTrueWithCode exits the execution immediately if the value `c` is not zero.
 	OpcodeExitIfTrueWithCode
 
+	// OpcodeFuelCheck decrements the fuel in the execution context `ctx`, and calls the check-module-exit-code
+	// trampoline if there's none left. The trampoline preserves all the registers, hence this is not a call from
+	// the viewpoint of register allocation: `FuelCheck ctx`.
+	OpcodeFuelCheck
+
 	// OpcodeReturn returns from the function: `return rvalues`.
 	OpcodeReturn
 
@@ -796,6 +801,7 @@ var instructionSideEffects = [opcodeEnd]sideEffect{
 	OpcodeIstore32:                    sideEffectStrict,
 	OpcodeExitWithCode:                sideEffectStrict,
 	OpcodeExitIfTrueWithCode:          sideEffectStrict,
+	OpcodeFuelCheck:                   sideEffectStrict,
 	OpcodeReturn:                      sideEffectStrict,
 	OpcodeBrz:                         sideEffectStrict,
 	OpcodeBrnz:                        sideEffectStrict,
@@ -997,6 +1003,7 @@ var instructionReturnTypes = [opcodeEnd]returnTypesFn{
 	OpcodeIstore32:                    returnTypesFnNoReturns,
 	OpcodeExitWithCode:                returnTypesFnNoReturns,
 	OpcodeExitIfTrueWithCode:          returnTypesFnNoReturns,
+	OpcodeFuelCheck:                   returnTypesFnNoReturns,
 	OpcodeReturn:                      returnTypesFnNoReturns,
 	OpcodeBrz:                         returnTypesFnNoReturns,
 	OpcodeBrnz:                        returnTypesFnNoReturns,
@@ -2083,6 +2090,13 @@ func (i *Instruction) AsExitWithCode(ctx Value, code wazevoapi.ExitCode) {
 	i.u1 = uint64(code)
 }
 
+// AsFuelCheck initializes this instruction as a termination check with OpcodeFuelCheck.
+func (i *Instruction) AsFuelCheck(ctx Value) *Instruction {
+	i.opcode = OpcodeFuelCheck
+	i.v = ctx
+	return i
+}
+
 // AsExitIfTrueWithCode initializes this instruction as a trap instruction with OpcodeExitIfTrueWithCode.
 func (i *Instruction) AsExitIfTrueWithCode(ctx, c Value, code wazevoapi.ExitCode) *Instruction {
 	i.opcode = OpcodeExitIfTrueWithCode
@@ -2510,6 +2524,8 @@ func (i *Instruction) Format(b Builder) string {
 	switch i.opcode {
 	case OpcodeExitWithCode:
 		instSuffix = fmt.Sprintf(" %s, %s", i.v.Format(b), wazevoapi.ExitCode(i.u1))
+	case OpcodeFuelCheck:
+		instSuffix = fmt.Sprintf(" %s", i.v.Format(b))
 	case OpcodeExitIfTrueWithCode:
 		instSuffix = fmt.Sprintf(" %s, %s, %s", i.v2.Format(b), i.v.Format(b), wazevoapi.ExitCode(i.u1))
 	case OpcodeIadd, OpcodeIsub, OpcodeImul, OpcodeFadd, OpcodeFsub, OpcodeFmin, OpcodeFmax, OpcodeFdiv, OpcodeFmul:
@@ -2739,6 +2755,8 @@ func (o Opcode) String() (ret string) {
 		return "Exit"
 	case OpcodeExitIfTrueWithCode:
 		return "ExitIfTrue"
+	case OpcodeFuelCheck:
+		return "FuelCheck"
 	case OpcodeReturn:
 		return "Return"
 	case OpcodeCall:

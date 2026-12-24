@@ -78,7 +78,7 @@ type (
 
 		spillSlotSize int64
 		// trapIslandCtxSlot is the offset from RSP of the stack slot holding the
-		// execution context for the trap islands, if there are any.
+		// execution context for the trap and fuel islands, if there are any.
 		trapIslandCtxSlot int64
 		spillSlots        map[regalloc.VRegID]int64
 		currentABI        *backend.FunctionABI
@@ -97,6 +97,8 @@ type (
 		// sequences, one per exit code, emitted once after register
 		// allocation (see lowerExitIfTrueWithCodeShared and emitTrapIslands).
 		trapIslands []trapIsland
+		// fuelIslands are the cold parts of this function's ssa.OpcodeFuelCheck.
+		fuelIslands []fuelIsland
 
 		consts []_const
 
@@ -197,6 +199,12 @@ type trapIsland struct {
 	l    label
 }
 
+// fuelIsland is the out-of-line part of a fuel check. entry is the label of the island,
+// and resume is the one of the instruction after the check.
+type fuelIsland struct {
+	entry, resume label
+}
+
 // getOrCreateTrapIsland returns the label of this function's shared trap
 // island for the given exit code, allocating it on first use. The island
 // itself is materialized by emitTrapIslands after register allocation.
@@ -235,6 +243,7 @@ func (m *machine) Reset() {
 	m.pendingInstructions = m.pendingInstructions[:0]
 	m.orderedSSABlockLabelPos = m.orderedSSABlockLabelPos[:0]
 	m.trapIslands = m.trapIslands[:0]
+	m.fuelIslands = m.fuelIslands[:0]
 
 	m.amodePool.Reset()
 	m.jmpTableTargetsNext = 0
@@ -327,8 +336,8 @@ func (m *machine) RegAlloc() {
 	rf := m.regAllocFn
 	m.regAllocStarted = true
 	m.regAlloc.DoAllocation(&rf)
-	if len(m.trapIslands) > 0 {
-		// The prologue saves the execution context for the trap islands here.
+	if len(m.trapIslands) > 0 || len(m.fuelIslands) > 0 {
+		// The prologue saves the execution context for the trap and fuel islands here.
 		m.trapIslandCtxSlot = m.spillSlotSize
 		m.spillSlotSize += 8
 	}
@@ -1072,6 +1081,8 @@ func (m *machine) LowerInstr(instr *ssa.Instruction) {
 		} else {
 			m.lowerExitIfTrueWithCodeShared(c, code)
 		}
+	case ssa.OpcodeFuelCheck:
+		m.lowerFuelCheck(m.c.VRegOf(instr.Arg()))
 	case ssa.OpcodeLoad:
 		ptr, offset, typ := instr.LoadData()
 		dst := m.c.VRegOf(instr.Return())
@@ -1651,6 +1662,31 @@ func (m *machine) lowerExitIfTrueWithCode(execCtx regalloc.VReg, cond ssa.Value,
 	m.insert(jmpIf)
 	l := m.lowerExitWithCode(execCtxTmp, code)
 	jmpIf.asJmpIf(condFromSSAIntCmpCond(c).invert(), newOperandLabel(l))
+}
+
+// lowerFuelCheck lowers ssa.OpcodeFuelCheck. The cold part is emitted by
+// emitFuelIslands after register allocation, and preserves all the registers.
+func (m *machine) lowerFuelCheck(execCtx regalloc.VReg) {
+	fuelMem := func() operand {
+		return newOperandMem(m.newAmodeImmReg(wazevoapi.ExecutionContextOffsetFuel.U32(), execCtx))
+	}
+	fuel := m.c.AllocateVReg(ssa.TypeI64)
+	m.insert(m.allocateInstr().asMov64MR(fuelMem(), fuel))
+	m.insert(m.allocateInstr().asAluRmiR(aluRmiROpcodeSub, newOperandImm32(1), fuel, true))
+	m.insert(m.allocateInstr().asMovRM(fuel, fuelMem(), 8)) // Doesn't change the flags.
+
+	island := fuelIsland{entry: m.nextLabel, resume: m.nextLabel + 1}
+	m.nextLabel += 2
+	m.fuelIslands = append(m.fuelIslands, island)
+	if m.maxRequiredStackSizeForCalls < 16 {
+		m.maxRequiredStackSizeForCalls = 16 // 16 == return address + RBP.
+	}
+
+	m.insert(m.allocateInstr().asJmpIf(condLE, newOperandLabel(island.entry)))
+	nop := m.allocateInstr().asNop0WithLabel(island.resume)
+	pos := m.labelPositionPool.GetOrAllocate(int(island.resume))
+	pos.begin, pos.end = nop, nop
+	m.insert(nop)
 }
 
 // lowerExitIfTrueWithCodeShared lowers a conditional trap by branching to a

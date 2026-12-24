@@ -781,11 +781,7 @@ func (e *engine) compileSharedFunctions() {
 		}, false))
 
 	e.be.Init()
-	addTrampoline(2,
-		e.machine.CompileGoFunctionTrampoline(wazevoapi.ExitCodeCheckModuleExitCode, &ssa.Signature{
-			Params:  []ssa.Type{ssa.TypeI32 /* exec context */},
-			Results: []ssa.Type{ssa.TypeI32},
-		}, false))
+	addTrampoline(2, e.machine.CompileFuelCheckCallSequence())
 
 	e.be.Init()
 	addTrampoline(3,
